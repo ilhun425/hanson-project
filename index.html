@@ -27,7 +27,7 @@ img{max-width:100%}
   --paper: #f7f9fb; --panel: #ffffff; --ink: #1d2329; --ink-2: #56606b; --line: #dde3ea; --line-2: #eef2f6;
   --sky: #1f7fbf; --sky-soft: #e5f1fa; --sky-ink: #0f5a8c;
   --ok: #1d7a4a; --ok-bg: #e3f4ea; --part: #8a5a00; --part-bg: #fdf1cf; --chk: #5b4bb5; --chk-bg: #ece9fb; --ord: #b4232c; --ord-bg: #fbe5e6;
-  --mute-bg: #f0f2f5; --dsg: #0b6e72; --dsg-bg: #dff3f3;
+  --mute-bg: #f0f2f5; --dsg: #0b6e72; --dsg-bg: #dff3f3; --bid: #a0306e; --bid-bg: #fae6f1;
   --f-body: "IBM Plex Sans KR", "Apple SD Gothic Neo", "Malgun Gothic", system-ui, sans-serif;
   --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   --r: 8px;
@@ -36,12 +36,12 @@ img{max-width:100%}
   --paper: #12161a; --panel: #1a2026; --ink: #e6ebf0; --ink-2: #9aa6b2; --line: #2c343c; --line-2: #222a31;
   --sky: #5fb2e8; --sky-soft: #173246; --sky-ink: #9fd3f5;
   --ok: #6fd39c; --ok-bg: #173327; --part: #f2c25a; --part-bg: #3a2f12; --chk: #b3a8f5; --chk-bg: #2a2546; --ord: #f08a90; --ord-bg: #3d1c1f;
-  --mute-bg: #222a31; --dsg: #6fd3d6; --dsg-bg: #163536; color-scheme: dark; } }
+  --mute-bg: #222a31; --dsg: #6fd3d6; --dsg-bg: #163536; --bid: #f29bcb; --bid-bg: #3a1c2e; color-scheme: dark; } }
 :root[data-theme="dark"] {
   --paper: #12161a; --panel: #1a2026; --ink: #e6ebf0; --ink-2: #9aa6b2; --line: #2c343c; --line-2: #222a31;
   --sky: #5fb2e8; --sky-soft: #173246; --sky-ink: #9fd3f5;
   --ok: #6fd39c; --ok-bg: #173327; --part: #f2c25a; --part-bg: #3a2f12; --chk: #b3a8f5; --chk-bg: #2a2546; --ord: #f08a90; --ord-bg: #3d1c1f;
-  --mute-bg: #222a31; --dsg: #6fd3d6; --dsg-bg: #163536; color-scheme: dark; }
+  --mute-bg: #222a31; --dsg: #6fd3d6; --dsg-bg: #163536; --bid: #f29bcb; --bid-bg: #3a1c2e; color-scheme: dark; }
 
 body { background: var(--paper); color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.5; }
 .wrap { max-width: 1240px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: flex; flex-direction: column; gap: 20px; }
@@ -94,7 +94,7 @@ input::placeholder { color: var(--ink-2); opacity: .8; }
 .find input[type=search] { flex: 1 1 220px; }
 .s0 { --c: var(--chk); --cb: var(--chk-bg); } .s1 { --c: var(--part); --cb: var(--part-bg); } .s2 { --c: var(--sky-ink); --cb: var(--sky-soft); }
 .s3 { --c: var(--ok); --cb: var(--ok-bg); } .s4 { --c: var(--ink-2); --cb: var(--mute-bg); } .s5 { --c: var(--ord); --cb: var(--ord-bg); }
-.s6 { --c: var(--dsg); --cb: var(--dsg-bg); }
+.s6 { --c: var(--dsg); --cb: var(--dsg-bg); } .s7 { --c: var(--bid); --cb: var(--bid-bg); }
 .pill { display: inline-block; white-space: nowrap; font-size: 14.5px; font-weight: 600; padding: 2px 10px; border-radius: 999px; color: var(--c, var(--ink-2)); background: var(--cb, var(--mute-bg)); }
 
 /* 진행 막대 */
@@ -152,6 +152,13 @@ input::placeholder { color: var(--ink-2); opacity: .8; }
 .model { font-family: var(--f-mono); font-size: 14.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .seq { font-family: var(--f-mono); font-size: 14.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .c-rec .btn { width: 100%; padding-inline: 6px; }
+/* 표 칸 바로 고치기 */
+.ed { border-radius: 4px; outline: 1px dashed transparent; outline-offset: 2px; cursor: text; overflow-wrap: anywhere; }
+span.ed { display: inline-block; min-width: 2ch; max-width: 100%; vertical-align: top; }
+.ed:empty::before { content: attr(data-ph); color: var(--ink-2); opacity: .55; font-weight: 400; }
+@media (hover: hover) { .ed:hover { outline-color: var(--ink-2); background: var(--mute-bg); } }
+.ed:focus { outline: 2px solid var(--sky); outline-style: solid; background: var(--panel); }
+.nm.ed, .model.ed { display: block; }
 .t-narrow { display: none; }
 .c-stk .sub2 { display: block; font-size: 13px; }
 .c-stk .tag-guess { color: var(--part); }
@@ -197,9 +204,7 @@ input::placeholder { color: var(--ink-2); opacity: .8; }
   .irow.head { display: none; }
   .irow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 12px; }
   .irow > .c-name { grid-column: 1 / -1; grid-row: 1; }
-  .irow > .c-seq { display: none; }
-  .irow > .c-unit { display: none; }
-  .irow > .c-qty, .irow > .c-stk, .irow > .c-amt { text-align: left; }
+  .irow > .c-seq, .irow > .c-unit, .irow > .c-qty, .irow > .c-stk, .irow > .c-amt { text-align: left; }
   .irow > .c-amt { grid-column: 1 / -1; }
   .c-stk .sub2 { display: inline; margin-left: 6px; }
   .memo { padding-left: 16px; }
@@ -321,7 +326,7 @@ dialog::backdrop { background: rgba(10, 20, 30, .45); }
 <div class="wrap">
   <main id="app" aria-live="polite"></main>
   <footer class="foot">
-    <p class="note muted">주식회사 핸썬 Hanson Inc. · Version 08</p>
+    <p class="note muted">주식회사 핸썬 Hanson Inc. · Version 09</p>
     <button class="btn link" type="button" id="logout" hidden>이 기기에서 잠그기</button>
   </footer>
 </div>

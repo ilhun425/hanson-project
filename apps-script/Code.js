@@ -3,7 +3,7 @@
  * 공동 비밀번호는 스프레드시트 메뉴 [핸썬 관리 > 공동 비밀번호 정하기]로 정하며, 해시만 Script Properties에 저장합니다. */
 
 // 현 상황 선택지. 바꾸려면 이 줄을 고치거나, 프로젝트 설정 > 스크립트 속성에 STATUSES 를 '영업중,견적,…' 처럼 넣으면 됩니다.
-const STATUSES_DEFAULT = ['영업중', '설계', '견적', '수주', '진행중', '준공', '보류'];
+const STATUSES_DEFAULT = ['영업중', '설계', '견적', '입찰', '수주', '진행중', '준공', '보류'];
 
 const TOKEN_DAYS = 30;          // 로그인 유지 기간
 const MAX_FAILS = 5;            // 이 횟수만큼 틀리면
@@ -126,7 +126,11 @@ const props = () => PropertiesService.getScriptProperties();
 
 function statuses() {
   const s = String(props().getProperty('STATUSES') || '').split(',').map((x) => x.trim()).filter(Boolean);
-  return s.length ? s : STATUSES_DEFAULT;
+  if (!s.length) return STATUSES_DEFAULT;
+  // 스크립트 속성으로 정해 둔 목록에도 '입찰'이 없으면 견적과 수주 사이에 끼움 (Version 09에서 더함)
+  const q = s.indexOf('견적');
+  if (q >= 0 && s.indexOf('입찰') < 0) s.splice(q + 1, 0, '입찰');
+  return s;
 }
 
 function hashPass(pw, salt) {

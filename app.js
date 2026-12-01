@@ -149,8 +149,8 @@
     if (sub) m.append(sub);
     return m;
   }
-  const ST_COLOR = { 영업중: 0, 설계: 6, 견적: 1, 수주: 2, 진행중: 3, 준공: 4, 보류: 5 };
-  const stCls = (s) => { if (s in ST_COLOR) return ' s' + ST_COLOR[s]; const i = state.statuses.indexOf(s); return i >= 0 ? ' s' + (i % 7) : ''; };
+  const ST_COLOR = { 영업중: 0, 설계: 6, 견적: 1, 입찰: 7, 수주: 2, 진행중: 3, 준공: 4, 보류: 5 };
+  const stCls = (s) => { if (s in ST_COLOR) return ' s' + ST_COLOR[s]; const i = state.statuses.indexOf(s); return i >= 0 ? ' s' + (i % 8) : ''; };
   function statusPill(s) { return el('span', 'pill' + stCls(s), s || '–'); }
 
   /* ---------- 화면 전환 ---------- */
@@ -300,14 +300,40 @@
     if (!cached || JSON.stringify([j.project, j.items, j.orders, j.deliveries]) !== before) { state.detail = j; cached ? quietRender() : renderDetail(); }
     if (!cached) extras();
   }
+  // 프로젝트 삭제 (상세 화면·개요 수정 화면). 현장명을 그대로 입력해야 지움
+  function deleteProject(button, p) {
+    const id = p.id;
+    const ans = prompt(`프로젝트와 하드웨어 품목, 발주·납품 기록이 모두 지워지고 되돌릴 수 없습니다.\n지우려면 현장명 "${p.site}"을(를) 그대로 입력해 주세요.`);
+    if (ans == null) return;
+    if (ans.trim() !== p.site) { toast('현장명이 같지 않아 지우지 않았습니다.'); return; }
+    run(button, async () => {
+      await api('deleteProject', { id }); state.detail = null; state.list = null;
+      if (state.db) { const other = (r) => r.projectId !== id; ['items', 'orders', 'deliveries'].forEach((k) => { state.db[k] = state.db[k].filter(other); }); state.db.projects = state.db.projects.filter((x) => x.id !== id); saveDb(); }
+      toast('프로젝트를 지웠습니다.'); location.hash = '#/';
+    });
+  }
   // 입력 중이면(글자를 치는 중) 화면을 다시 그리지 않음. 쓰던 글이 지워지지 않도록
   function quietRender() {
     const a = document.activeElement;
-    if (a && app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    if (a && app.contains(a) && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) return;
     renderDetail();
   }
 
   function renderDetail() {
+    const a = document.activeElement, cell = a && app.contains(a) && a.dataset ? a.dataset.cell : null;
+    let typed = null, caret = null;
+    if (cell) { typed = a.textContent; const sel = getSelection(); if (sel.rangeCount && a.contains(sel.anchorNode)) caret = sel.anchorOffset; }
+    redrawing = true;
+    try { drawDetail(); } finally { redrawing = false; }
+    if (!cell) return;
+    const n = app.querySelector('[data-cell="' + cell + '"]');
+    if (!n) return;
+    if (n.textContent !== typed) n.textContent = typed;
+    n.focus();
+    const t = n.firstChild;
+    if (t && caret != null) { const r = document.createRange(); r.setStart(t, Math.min(caret, t.length)); r.collapse(true); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); }
+  }
+  function drawDetail() {
     const d = state.detail, p = d.project, c = calc(d);
     const back = el('a', 'btn link back', '← 프로젝트 목록'); back.href = '#/';
 
@@ -316,7 +342,7 @@
     if (p.siteAlias) ttl.append(el('p', 'lede', '현장 별칭: ' + p.siteAlias));
     const tools = el('div', 'tools');
     const edit = el('a', 'btn', '개요 수정'); edit.href = '#/edit/' + p.id;
-    tools.append(edit); head.append(ttl, tools);
+    tools.append(edit, btn('프로젝트 삭제', 'danger', (e) => deleteProject(e.currentTarget, p))); head.append(ttl, tools);
 
     const ov = el('dl', 'panel ov');
     [['현 상황', p.status], ['설계사', p.designer], ['시공사', p.builder], ['설계담당자', p.designManager], ['시공담당자', p.clientManager], ['핸썬담당자', p.hansonManager],
@@ -374,7 +400,7 @@
       tbl.append(hd);
       c.items.forEach((x) => tbl.append(itemRow(x)));
     }
-    const note = el('p', 'note', '발주율·납품율은 수량 기준입니다. 프로젝트 전체 비율은 품목마다 전체 수량을 넘는 몫을 빼고 계산합니다. 엑셀은 머리글에 순번(NO)·제품명(품명, DESCRIPTION)·모델명(MODEL)·단위(UNIT)·수량(Q\'TY)·금액(AMOUNT)이 있으면 읽습니다.');
+    const note = el('p', 'note', '순번·제품명·모델명·단위·현장수량·재고·금액은 칸을 눌러 바로 고칠 수 있습니다 (Enter나 다른 곳을 누르면 저장, Esc는 취소). 재고를 고치면 수기 재고로 저장되고, 지우면 ERP 재고로 돌아갑니다. 발주율·납품율은 수량 기준입니다. 프로젝트 전체 비율은 품목마다 전체 수량을 넘는 몫을 빼고 계산합니다. 엑셀은 머리글에 순번(NO)·제품명(품명, DESCRIPTION)·모델명(MODEL)·단위(UNIT)·수량(Q\'TY)·금액(AMOUNT)이 있으면 읽습니다.');
     app.replaceChildren(back, head, ov, stats, hwHead, tbl, note);
   }
 
@@ -386,9 +412,9 @@
     const it = x.it, open = state.open.has(it.id);
     const wrap = el('div', 'item' + (open ? ' open' : ''));
     const r = el('div', 'irow'); r.setAttribute('role', 'row');
-    const seq = el('div', 'c-seq seq', it.seq || '–');
-    const name = el('div', 'c-name'); name.append(el('div', 'nm', (it.seq ? '' : '') + (it.name || '(제품명 없음)')));
-    if (it.model) name.append(el('div', 'model', it.model));
+    const seq = el('div', 'c-seq'); seq.append(el('span', 'lbl', '순번'), cellEdit(el('span', 'seq'), it, 'seq', it.seq || '', '–'));
+    const name = el('div', 'c-name');
+    name.append(cellEdit(el('div', 'nm'), it, 'name', it.name || '', '제품명 없음'), cellEdit(el('div', 'model'), it, 'model', it.model || '', '모델명 없음'));
     // 품목코드·재고 수기·품목 고치기는 평소에 숨기고 [자세히 보기]로 펼침
     const more = state.erpOpen.has(it.id);
     const tgl = btn(more ? '접기' : '자세히 보기', 'link more', () => { more ? state.erpOpen.delete(it.id) : state.erpOpen.add(it.id); renderDetail(); });
@@ -397,24 +423,24 @@
     if (!it.memo && state.memoEdit !== it.id) links.append(btn('적요 쓰기', 'link more', () => { state.memoEdit = it.id; renderDetail(); }));
     name.append(links);
     if (more) { const box = el('div', 'more-box'); box.append(erpLine(it), stockLine(it, x)); const t = el('div'); t.append(btn('품목 고치기·지우기', 'sm', () => openItem(it))); box.append(t); name.append(box); }
-    const unit = el('div', 'c-unit', it.unit || '–');
-    const qty = el('div', 'c-qty num'); qty.append(el('span', 'lbl', '현장수량'), document.createTextNode(fmt(it.qty)));
-    if (it.unit) { const u = el('span', 'lbl', ' ' + it.unit); u.style.marginLeft = '4px'; qty.append(u); }
+    const unit = el('div', 'c-unit'); unit.append(el('span', 'lbl', '단위'), cellEdit(el('span'), it, 'unit', it.unit || '', '–'));
+    const qty = el('div', 'c-qty num'); qty.append(el('span', 'lbl', '현장수량'), cellEdit(el('span'), it, 'qty', fmt(it.qty), '0'));
     const stk = el('div', 'c-stk num'); stk.append(el('span', 'lbl', '재고'));
     const s = state.stock, code = it.erpState === 'none' ? '' : it.erpCode;
+    const stkEd = (t, ph) => cellEdit(el('span'), it, 'stock', t, ph);
     if (hasManual(it)) {
-      stk.append(document.createTextNode(fmt(Number(it.stockManual))), el('span', 'sub2 tag-man', '수기'));
-      stk.title = '수기로 고친 재고 (' + it.stockManualAt + ')';
-    } else if (!code) stk.append(document.createTextNode('–'));
-    else if (!s || !s.map) stk.append(document.createTextNode(s && s.error ? '–' : '…'));
+      stk.append(stkEd(fmt(Number(it.stockManual)), '–'), el('span', 'sub2 tag-man', '수기'));
+      stk.title = '수기로 고친 재고 (' + it.stockManualAt + '). 숫자를 지우면 ERP 재고로 돌아갑니다.';
+    } else if (!code) { stk.append(stkEd('', '–')); stk.title = '품목코드가 없어 재고를 모릅니다. 숫자를 넣으면 수기 재고로 저장합니다.'; }
+    else if (!s || !s.map) stk.append(stkEd('', s && s.error ? '–' : '…'));
     else {
       const v = s.map.get(code);
-      stk.append(document.createTextNode(fmt(v ? v.avail : 0)));
+      stk.append(stkEd(fmt(v ? v.avail : 0), '0'));
       if (it.erpState === 'guess') stk.append(el('span', 'sub2 tag-guess', '추정'));
       if (v && v.defQ) stk.append(el('span', 'sub2', `반재 ${fmt(v.defQ)}`));
-      stk.title = `${code} · 가용 ${fmt(v ? v.avail : 0)}` + (v ? '' : ' (재고현황에 없음)');
+      stk.title = `${code} · 가용 ${fmt(v ? v.avail : 0)}` + (v ? '' : ' (재고현황에 없음)') + '. 숫자를 고치면 수기 재고로 저장합니다.';
     }
-    const amt = el('div', 'c-amt num'); amt.append(el('span', 'lbl', '금액'), document.createTextNode(won(it.amount)));
+    const amt = el('div', 'c-amt num'); amt.append(el('span', 'lbl', '금액'), cellEdit(el('span'), it, 'amount', it.amount ? won(it.amount) : '', '–'));
     const mk = (cls, label, rate, done, left, conv) => {
       const sub = el('span', 'sub'); sub.append(document.createTextNode(`누계 ${fmt(done)} · `));
       if (conv) { sub.append(el('span', 'conv', `재고 전환 ${fmt(conv)}`)); if (left) sub.append(document.createTextNode(' · '), leftText(left)); }
@@ -444,6 +470,61 @@
   }
 
   const hasManual = (it) => it.stockManual !== '' && it.stockManual != null;
+
+  // 표 칸을 눌러 바로 고치기 (순번·제품명·모델명·단위·현장수량·재고·금액). Enter나 칸 밖을 누르면 저장, Esc는 취소
+  const CELL_LABEL = { seq: '순번', name: '제품명', model: '모델명', unit: '단위', qty: '현장수량', stock: '재고', amount: '금액' };
+  const CELL_MAX = { seq: 20, name: 200, model: 200, unit: 20, qty: 20, stock: 20, amount: 20 };
+  let plainOnly = null;
+  let redrawing = false;
+  function cellEdit(node, it, key, text, ph) {
+    if (plainOnly == null) { try { const t = document.createElement('div'); t.contentEditable = 'plaintext-only'; plainOnly = t.contentEditable === 'plaintext-only'; } catch { plainOnly = false; } }
+    node.textContent = text; node.contentEditable = plainOnly ? 'plaintext-only' : 'true';
+    node.classList.add('ed'); node.dataset.cell = it.id + ':' + key; node.dataset.ph = ph; node.spellcheck = false;
+    node.setAttribute('role', 'textbox'); node.setAttribute('aria-label', CELL_LABEL[key] + ' 고치기');
+    if (key === 'qty' || key === 'stock' || key === 'amount') node.inputMode = 'decimal';
+    node.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); node.blur(); }
+      else if (e.key === 'Escape') { node.textContent = text; node.blur(); }
+    };
+    node.onblur = () => {
+      if (redrawing) return;
+      const v = node.textContent.replace(/\s+/g, ' ').trim().slice(0, CELL_MAX[key]);
+      if (v === text.trim()) { if (node.textContent !== text) node.textContent = text; return; }
+      // 다음 칸으로 포커스가 옮겨진 뒤에 저장해야, 다시 그린 화면에서 그 칸을 그대로 이어 쓸 수 있음
+      setTimeout(() => saveCell(it, key, v, node, text), 0);
+    };
+    return node;
+  }
+  function saveCell(it, key, v, node, orig) {
+    const keep = () => { if (node.isConnected) node.textContent = orig; };
+    const back = (m) => { toast(m); keep(); };
+    let patch;
+    if (key === 'qty' || key === 'amount') {
+      const n = v === '' ? (key === 'amount' ? 0 : null) : toNum(v);
+      if (n == null || n < 0) return back(key === 'qty' ? '현장수량은 0 이상의 숫자로 입력해 주세요.' : '금액은 0 이상의 숫자로 입력해 주세요.');
+      if (n === (Number(it[key]) || 0)) return keep();
+      patch = { [key]: n };
+    } else if (key === 'stock') {
+      if (v === '') { if (!hasManual(it)) return keep(); patch = { stockManual: '' }; }
+      else {
+        const n = toNum(v);
+        if (n == null || n < 0) return back('재고는 0 이상의 숫자로 입력해 주세요.');
+        if (hasManual(it) && n === Number(it.stockManual)) return keep();
+        patch = { stockManual: n };
+      }
+    } else {
+      patch = { [key]: v };
+      const nm = key === 'name' ? v : it.name || '', md = key === 'model' ? v : it.model || '';
+      if (!nm && !md) return back('제품명이나 모델명 중 하나는 있어야 합니다.');
+      // 제품명·모델명이 바뀌면 자동으로 붙인 품목코드(사전·추정·없음)는 다시 찾음. 사람이 확인한 것은 그대로
+      if ((key === 'name' || key === 'model') && state.cat && it.erpState !== 'ok' && it.erpState !== 'none') {
+        const m = matchErp(Object.assign({}, it, patch));
+        if ((m.code || '') !== (it.erpCode || '')) { patch.erpCode = m.code || ''; patch.erpState = m.code ? m.state : ''; }
+      }
+    }
+    const msg = key === 'stock' && patch.stockManual === '' ? 'ERP 재고로 되돌렸습니다.' : CELL_LABEL[key] + (key === 'unit' || key === 'stock' ? '를' : '을') + ' 고쳤습니다.';
+    patchItem(null, it, patch, msg);
+  }
   // 적요·재고 수기는 화면에 먼저 반영하고 서버에는 뒤에서 저장
   async function patchItem(button, it, patch, msg) {
     const local = state.db && state.db.items.find((h) => h.id === it.id);
@@ -455,11 +536,13 @@
     }
     if (msg) toast(msg);
     saveLater(it.projectId, () => {
-      if ('memo' in patch) local.memo = patch.memo;
-      if ('stockManual' in patch) {
-        const v = patch.stockManual === '' || patch.stockManual == null ? '' : String(patch.stockManual);
-        local.stockManual = v; local.stockManualAt = v ? new Date().toLocaleString('sv-SE').slice(0, 19) : '';
-      }
+      Object.keys(patch).forEach((k) => {
+        if (k === 'stockManual') {
+          const v = patch.stockManual === '' || patch.stockManual == null ? '' : String(patch.stockManual);
+          local.stockManual = v; local.stockManualAt = v ? new Date().toLocaleString('sv-SE').slice(0, 19) : '';
+        } else if (k === 'qty' || k === 'amount' || k === 'stockConv') local[k] = Number(patch[k]) || 0;
+        else local[k] = patch[k] == null ? '' : String(patch[k]);
+      });
     }, () => api('updateItem', { hwId: it.id, patch }), '저장하지 못해 되돌렸습니다.');
     return true;
   }
@@ -767,16 +850,7 @@
     const ok = el('button', 'btn primary', '확인'); ok.type = 'submit';
     const cancel = el('a', 'btn', '취소'); cancel.href = back.href;
     acts.append(ok, cancel, el('span', 'grow'));
-    if (id) acts.append(btn('프로젝트 삭제', 'danger', (e) => {
-      const ans = prompt(`프로젝트와 하드웨어 품목, 발주·납품 기록이 모두 지워지고 되돌릴 수 없습니다.\n지우려면 현장명 "${p.site}"을(를) 그대로 입력해 주세요.`);
-      if (ans == null) return;
-      if (ans.trim() !== p.site) { toast('현장명이 같지 않아 지우지 않았습니다.'); return; }
-      run(e.currentTarget, async () => {
-        await api('deleteProject', { id }); state.detail = null; state.list = null;
-        if (state.db) { const other = (r) => r.projectId !== id; ['items', 'orders', 'deliveries'].forEach((k) => { state.db[k] = state.db[k].filter(other); }); state.db.projects = state.db.projects.filter((x) => x.id !== id); saveDb(); }
-        toast('프로젝트를 지웠습니다.'); location.hash = '#/';
-      });
-    }));
+    if (id) acts.append(btn('프로젝트 삭제', 'danger', (e) => deleteProject(e.currentTarget, p)));
     f.append(fs, fields, err, acts);
     f.onsubmit = (e) => {
       e.preventDefault();
