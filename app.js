@@ -17,14 +17,82 @@
 
   const TKEY = 'hp-token';
   const store = { get() { try { return localStorage.getItem(TKEY); } catch { return null; } }, set(v) { try { localStorage.setItem(TKEY, v); } catch {} }, del() { try { localStorage.removeItem(TKEY); } catch {} } };
-  const state = { token: store.get(), statuses: [], list: null, filter: null, q: '', sort: 'recent', detail: null, open: new Set(), erpOpen: new Set(), stock: null, memoEdit: null };
+  const state = { token: store.get(), statuses: [], list: null, filter: null, q: '', sort: 'recent', detail: null, open: new Set(), erpOpen: new Set(), stock: null, memoEdit: null, db: null, pending: 0 };
+
+  /* ---------- 기기에 기억해 둔 자료 ---------- */
+  // 서버(구글)는 요청마다 2초 넘게 걸려서, 받은 자료를 이 기기에 기억해 두고 화면을 먼저 그린 뒤 뒤에서 새로 받아 맞춤.
+  // 잠그면(로그아웃) 지움
+  const DBKEY = 'hp-db', KTKEY = 'hp-kt', CATKEY = 'hp-cat';
+  const cache = {
+    get(k) { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+    clear() { [DBKEY, KTKEY, CATKEY].forEach((k) => { try { localStorage.removeItem(k); } catch {} }); },
+  };
+  state.db = state.token ? cache.get(DBKEY) : null;
+  if (state.db) { state.statuses = state.db.statuses || []; state.ktWaiting = state.db.ktWaiting || 0; }
+  const saveDb = () => { if (state.db) cache.set(DBKEY, state.db); };
+  // 프로젝트 하나의 자료 (서버 'project' 응답과 같은 모양)
+  function detailFrom(id) {
+    const db = state.db, project = db && db.projects.find((p) => p.id === id);
+    if (!project) return null;
+    const mine = (r) => r.projectId === id;
+    return { project, items: db.items.filter(mine), orders: db.orders.filter(mine), deliveries: db.deliveries.filter(mine), statuses: state.statuses };
+  }
+  // 서버가 돌려준 프로젝트 하나를 기억해 둔 자료에 반영
+  function mergeProject(j) {
+    if (!state.db || !j || !j.project) return;
+    const id = j.project.id, db = state.db, other = (r) => r.projectId !== id;
+    const i = db.projects.findIndex((p) => p.id === id);
+    if (i >= 0) db.projects[i] = j.project; else db.projects.push(j.project);
+    db.items = db.items.filter(other).concat(j.items); db.orders = db.orders.filter(other).concat(j.orders); db.deliveries = db.deliveries.filter(other).concat(j.deliveries);
+    saveDb();
+  }
+  // 목록용: 프로젝트마다 발주율·납품율 (서버와 같은 계산)
+  function listFromDb() {
+    return state.db.projects.map((p) => { const c = calc(detailFrom(p.id)); return Object.assign({}, p, { summary: { qty: c.qty, orderRate: c.orderRate, deliveryRate: c.deliveryRate } }); });
+  }
+  async function loadAll() {
+    const j = await api('all');
+    state.ktWaiting = j.kakaoWaiting || 0;
+    state.db = { projects: j.projects, items: j.items, orders: j.orders, deliveries: j.deliveries, statuses: j.statuses, ktWaiting: state.ktWaiting };
+    saveDb();
+    return state.db;
+  }
+  // 저장을 화면에 먼저 반영하고 서버에는 뒤에서 보냄. 실패하면 서버 자료로 되돌리고 알림
+  const laterReplies = {};
+  async function saveLater(projectId, apply, call, failMsg) {
+    apply(); saveDb(); showProject(projectId, true);
+    state.pending++;
+    try {
+      const j = await call();
+      // 여러 저장이 겹치면 마지막 저장이 끝날 때 프로젝트마다 서버 자료를 한꺼번에 반영 (중간 응답이 먼저 한 저장을 덮지 않도록)
+      laterReplies[projectId] = j;
+      if (--state.pending === 0) flushReplies();
+      return j;
+    } catch (e) {
+      state.pending--;
+      if (e.code !== 'auth') toast((failMsg ? failMsg + ' ' : '') + e.message);
+      try { laterReplies[projectId] = await api('project', { id: projectId }); } catch {}
+      if (!state.pending) flushReplies();
+      return null;
+    }
+  }
+  function flushReplies() { Object.keys(laterReplies).forEach((id) => { mergeProject(laterReplies[id]); delete laterReplies[id]; showProject(id); }); }
+  // 지금 그 프로젝트 화면을 보고 있으면 기억해 둔 자료로 다시 그림
+  function showProject(id, now) {
+    if (location.hash !== '#/p/' + id) return;
+    const d = detailFrom(id);
+    if (d) { state.detail = Object.assign({}, state.detail, d); now ? renderDetail() : quietRender(); }
+  }
+  let tmpN = 0;
+  const tmpId = () => 'tmp' + (++tmpN);
 
   /* ---------- 서버 ---------- */
   async function api(action, data) {
     const body = JSON.stringify(Object.assign({ action, token: state.token }, data || {}));
     let j;
     try {
-      if (MOCK) { await new Promise((r) => setTimeout(r, 200)); j = JSON.parse(window.__gasPost(body)); }
+      if (MOCK) { await new Promise((r) => setTimeout(r, window.__mockDelay || 200)); j = JSON.parse(window.__gasPost(body)); }
       else {
         if (!CFG.API_URL) throw new Error('no url');
         const r = await fetch(CFG.API_URL, { method: 'POST', body, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
@@ -38,9 +106,11 @@
       throw Object.assign(new Error(j.message || '문제가 생겼습니다.'), { code: j.error });
     }
     if (j.statuses) state.statuses = j.statuses;
+    // 프로젝트 하나를 돌려주는 응답은 기억해 둔 자료에도 반영 (화면에 먼저 반영한 저장이 남아 있으면 그쪽이 끝날 때 반영)
+    if (j.project && j.items && j.orders && j.deliveries && !state.pending) mergeProject(j);
     return j;
   }
-  function lock(msg) { store.del(); state.token = null; state.list = null; state.detail = null; renderLogin(msg); }
+  function lock(msg) { store.del(); cache.clear(); state.token = null; state.list = null; state.detail = null; state.db = null; state.kt = null; state.cat = null; renderLogin(msg); }
 
   // 버튼을 잠시 막고 서버 일을 한 뒤, 실패하면 알림
   async function run(button, fn) {
@@ -181,10 +251,11 @@
       rows.forEach((p) => tbl.append(listRow(p)));
     }
     async function load(b) {
-      await run(b, async () => { const j = await api('list'); state.list = j.projects; state.ktWaiting = j.kakaoWaiting || 0; draw(); });
+      await run(b, async () => { await loadAll(); state.list = listFromDb(); draw(); });
       if (!state.list) { msg.className = 'err'; msg.textContent = '목록을 불러오지 못했습니다. [새로 고침]을 눌러 주세요.'; }
     }
-    if (state.list) draw();
+    // 기억해 둔 자료로 먼저 그리고, 최신 자료는 뒤에서 받아 다시 그림
+    if (state.db) { state.list = listFromDb(); draw(); }
     load(reload);
   }
 
@@ -210,13 +281,30 @@
   /* ---------- 상세 ---------- */
   async function viewDetail(id) {
     const back = el('a', 'btn link back', '← 프로젝트 목록'); back.href = '#/';
-    if (state.detail && state.detail.project.id === id) renderDetail();
+    const here = () => location.hash === '#/p/' + id;
+    // 기억해 둔 자료가 있으면 바로 그리고, 최신 자료는 뒤에서 받아 달라졌을 때만 다시 그림
+    const cached = detailFrom(id);
+    const extras = () => {
+      // ERP 품목명을 보여 주려고 품목 목록을 한 번 불러 둠 (실패해도 화면은 그대로)
+      if (!state.cat && state.detail.items.length) ensureCatalog().then(() => { if (here()) quietRender(); }).catch(() => {});
+      if (state.detail.items.some((it) => it.erpCode)) ensureStock().then(() => { if (here()) quietRender(); });
+    };
+    if (cached) { state.detail = cached; renderDetail(); extras(); }
+    else if (state.detail && state.detail.project.id === id) renderDetail();
     else app.replaceChildren(back, el('p', 'busy', '불러오는 중…'));
-    try { state.detail = await api('project', { id }); if (location.hash === '#/p/' + id) renderDetail(); }
-    catch (e) { if (e.code !== 'auth' && location.hash === '#/p/' + id) app.replaceChildren(back, el('p', 'err', e.message)); return; }
-    // ERP 품목명을 보여 주려고 품목 목록을 한 번 불러 둠 (실패해도 화면은 그대로)
-    if (!state.cat && state.detail.items.length) ensureCatalog().then(() => { if (location.hash === '#/p/' + id) renderDetail(); }).catch(() => {});
-    if (state.detail.items.some((it) => it.erpCode)) ensureStock().then(() => { if (location.hash === '#/p/' + id) renderDetail(); });
+    const before = cached ? JSON.stringify([cached.project, cached.items, cached.orders, cached.deliveries]) : '';
+    let j;
+    try { j = await api('project', { id }); }
+    catch (e) { if (e.code !== 'auth' && here() && !cached) app.replaceChildren(back, el('p', 'err', e.message)); return; }
+    if (!here() || state.pending) return;
+    if (!cached || JSON.stringify([j.project, j.items, j.orders, j.deliveries]) !== before) { state.detail = j; cached ? quietRender() : renderDetail(); }
+    if (!cached) extras();
+  }
+  // 입력 중이면(글자를 치는 중) 화면을 다시 그리지 않음. 쓰던 글이 지워지지 않도록
+  function quietRender() {
+    const a = document.activeElement;
+    if (a && app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    renderDetail();
   }
 
   function renderDetail() {
@@ -356,10 +444,23 @@
   }
 
   const hasManual = (it) => it.stockManual !== '' && it.stockManual != null;
+  // 적요·재고 수기는 화면에 먼저 반영하고 서버에는 뒤에서 저장
   async function patchItem(button, it, patch, msg) {
-    const j = await run(button, () => api('updateItem', { hwId: it.id, patch }));
-    if (!j) return false;
-    state.detail = j; renderDetail(); if (msg) toast(msg);
+    const local = state.db && state.db.items.find((h) => h.id === it.id);
+    if (!local) {
+      const j = await run(button, () => api('updateItem', { hwId: it.id, patch }));
+      if (!j) return false;
+      state.detail = j; renderDetail(); if (msg) toast(msg);
+      return true;
+    }
+    if (msg) toast(msg);
+    saveLater(it.projectId, () => {
+      if ('memo' in patch) local.memo = patch.memo;
+      if ('stockManual' in patch) {
+        const v = patch.stockManual === '' || patch.stockManual == null ? '' : String(patch.stockManual);
+        local.stockManual = v; local.stockManualAt = v ? new Date().toLocaleString('sv-SE').slice(0, 19) : '';
+      }
+    }, () => api('updateItem', { hwId: it.id, patch }), '저장하지 못해 되돌렸습니다.');
     return true;
   }
 
@@ -567,9 +668,15 @@
         if (r.fromStock) d.append(el('span', 'tag t-stock', '재고에서'));
         if (r.source) { const t = el('span', 'tag', /^카톡/.test(r.source) ? '카톡 · ' + r.source.split(' ').pop() : r.source); t.title = r.source; d.append(t); }
         li.append(d, el('span', 'q', fmt(r.qty) + (it.unit ? ' ' + it.unit : '')));
-        li.append(btn('삭제', 'danger', (e) => {
+        // 아직 서버에 저장 중인 기록은 지울 수 없음 (저장이 끝나면 [삭제]가 나옴)
+        if (String(r.id).startsWith('tmp')) li.append(el('span', 'saving', '저장 중'));
+        else li.append(btn('삭제', 'danger', (e) => {
           if (!confirm(`${r.date} ${word} ${fmt(r.qty)}${it.unit ? ' ' + it.unit : ''} 기록을 지울까요?`)) return;
-          run(e.currentTarget, async () => { state.detail = await api('deleteRecord', { kind, id: r.id }); renderDetail(); toast(`${word} 기록을 지웠습니다.`); });
+          if (!state.db) { run(e.currentTarget, async () => { state.detail = await api('deleteRecord', { kind, id: r.id }); renderDetail(); toast(`${word} 기록을 지웠습니다.`); }); return; }
+          const key = kind === 'order' ? 'orders' : 'deliveries';
+          toast(`${word} 기록을 지웠습니다.`);
+          saveLater(it.projectId, () => { state.db[key] = state.db[key].filter((x) => x.id !== r.id); },
+            () => api('deleteRecord', { kind, id: r.id }), '지우지 못해 되돌렸습니다.');
         }));
         ul.append(li);
       });
@@ -589,7 +696,12 @@
       if (!(n > 0)) { toast('수량을 0보다 큰 숫자로 입력해 주세요.'); q.focus(); return; }
       if (kind === 'order' && x.ordered + n > it.qty && !confirm(`발주 누계가 전체 수량(${fmt(it.qty)})보다 많아집니다. 그래도 저장할까요?`)) return;
       if (kind === 'delivery' && x.delivered + n > x.ordered && !confirm(`납품 누계가 발주 누계(${fmt(x.ordered)})보다 많아집니다. 그래도 저장할까요?`)) return;
-      run(go, async () => { state.detail = await api('addRecord', { kind, hwId: it.id, date: dt.value, qty: n }); state.open.add(it.id); renderDetail(); toast(`${word} ${fmt(n)}을(를) 저장했습니다.`); });
+      state.open.add(it.id);
+      if (!state.db) { run(go, async () => { state.detail = await api('addRecord', { kind, hwId: it.id, date: dt.value, qty: n }); renderDetail(); toast(`${word} ${fmt(n)}을(를) 저장했습니다.`); }); return; }
+      const key = kind === 'order' ? 'orders' : 'deliveries', date = dt.value;
+      toast(`${word} ${fmt(n)}을(를) 저장했습니다.`);
+      saveLater(it.projectId, () => { state.db[key].push({ id: tmpId(), projectId: it.projectId, hwId: it.id, date, qty: n, createdAt: new Date().toLocaleString('sv-SE').slice(0, 19), source: '', fromStock: '', kakaoId: '' }); },
+        () => api('addRecord', { kind, hwId: it.id, date, qty: n }), '저장하지 못해 되돌렸습니다.');
     };
     box.append(f);
     return box;
@@ -599,6 +711,7 @@
   async function viewEdit(id) {
     let p = { status: '', site: '', designer: '', builder: '', designManager: '', clientManager: '', hansonManager: '', deliveryDate: '', dueDate: '', total: '', siteAlias: '' };
     if (id) {
+      if ((!state.detail || state.detail.project.id !== id) && detailFrom(id)) state.detail = detailFrom(id);
       if (!state.detail || state.detail.project.id !== id) {
         app.replaceChildren(el('p', 'busy', '불러오는 중…'));
         try { state.detail = await api('project', { id }); } catch (e) { if (e.code !== 'auth') app.replaceChildren(el('p', 'err', e.message)); return; }
@@ -658,7 +771,11 @@
       const ans = prompt(`프로젝트와 하드웨어 품목, 발주·납품 기록이 모두 지워지고 되돌릴 수 없습니다.\n지우려면 현장명 "${p.site}"을(를) 그대로 입력해 주세요.`);
       if (ans == null) return;
       if (ans.trim() !== p.site) { toast('현장명이 같지 않아 지우지 않았습니다.'); return; }
-      run(e.currentTarget, async () => { await api('deleteProject', { id }); state.detail = null; state.list = null; toast('프로젝트를 지웠습니다.'); location.hash = '#/'; });
+      run(e.currentTarget, async () => {
+        await api('deleteProject', { id }); state.detail = null; state.list = null;
+        if (state.db) { const other = (r) => r.projectId !== id; ['items', 'orders', 'deliveries'].forEach((k) => { state.db[k] = state.db[k].filter(other); }); state.db.projects = state.db.projects.filter((x) => x.id !== id); saveDb(); }
+        toast('프로젝트를 지웠습니다.'); location.hash = '#/';
+      });
     }));
     f.append(fs, fields, err, acts);
     f.onsubmit = (e) => {
@@ -770,11 +887,17 @@
     const m = new Map();
     (list || []).forEach((a) => { const k = normM(a.alias); if (k) (m.get(k) || m.set(k, []).get(k)).push(a); });
     state.cat.alias = m;
+    // 기기에 기억해 둔 품목 목록의 별칭도 최신으로
+    const saved = cache.get(CATKEY);
+    if (saved && list && list !== saved.aliases) { saved.aliases = list; cache.set(CATKEY, saved); }
   }
-  let catLoading = null;
+  // 전체 품목(약 3천 개)은 기기에 기억해 두고 바로 쓰며, 화면을 열 때마다 한 번 뒤에서 새로 받음
+  let catLoading = null, catFresh = false;
   function ensureCatalog() {
-    if (state.cat) return Promise.resolve(state.cat);
-    if (!catLoading) catLoading = api('catalog').then((j) => { prepCatalog(j); return state.cat; }).finally(() => { catLoading = null; });
+    const refresh = () => api('catalog').then((j) => { catFresh = true; cache.set(CATKEY, j); prepCatalog(j); return state.cat; });
+    if (!state.cat) { const saved = cache.get(CATKEY); if (saved && saved.items) prepCatalog(saved); }
+    if (state.cat) { if (!catFresh && !catLoading) catLoading = refresh().catch(() => {}).finally(() => { catLoading = null; }); return Promise.resolve(state.cat); }
+    if (!catLoading) catLoading = refresh().finally(() => { catLoading = null; });
     return catLoading;
   }
 
@@ -1058,13 +1181,25 @@
   }
 
   async function viewKakao() {
-    state.kt = state.kt || { data: null, filter: '대기', edit: new Map(), editing: new Set(), parsing: false, note: '' };
+    state.kt = state.kt || { data: cache.get(KTKEY), filter: '대기', edit: new Map(), editing: new Set(), parsing: false, note: '', busy: 0 };
     const back = el('a', 'btn link back', '← 프로젝트 목록'); back.href = '#/';
+    // 기억해 둔 목록으로 먼저 그리고, 최신 목록은 뒤에서 받음
     if (state.kt.data) renderKakao();
     else app.replaceChildren(back, el('p', 'busy', '불러오는 중…'));
     ensureCatalog().catch(() => {});
-    try { state.kt.data = await api('kakaoList'); } catch (e) { if (e.code !== 'auth' && location.hash === '#/kakao') app.replaceChildren(back, el('p', 'err', e.message)); return; }
-    if (location.hash === '#/kakao') renderKakao();
+    let j;
+    try { j = await api('kakaoList'); } catch (e) { if (e.code !== 'auth' && location.hash === '#/kakao' && !state.kt.data) app.replaceChildren(back, el('p', 'err', e.message)); return; }
+    if (state.kt.busy) return;
+    const was = !!state.kt.data;
+    ktSet(j);
+    if (location.hash === '#/kakao') was ? ktQuiet() : renderKakao();
+  }
+  const ktSet = (j) => { state.kt.data = j; cache.set(KTKEY, j); };
+  // 고치기 칸에 입력 중이면 다시 그리지 않음
+  function ktQuiet() {
+    const a = document.activeElement;
+    if (a && app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return;
+    renderKakao();
   }
 
   function renderKakao() {
@@ -1280,13 +1415,34 @@
     card.append(acts);
   }
 
+  // 맞음·건너뛰기 등은 화면에 먼저 반영하고 서버에는 뒤에서 보냄. 실패하면 서버 목록으로 되돌리고 알림
   async function ktDo(button, k, act, data) {
-    const j = await run(button, () => api('kakaoDone', { id: k.id, do: act, data: data || {} }));
-    if (!j) return;
-    state.kt.data = j; state.kt.edit.delete(k.id); state.kt.editing.delete(k.id);
-    state.list = null; state.detail = null;
-    renderKakao();
+    const S = state.kt, item = S.data.items.find((x) => x.id === k.id) || k, old = Object.assign({}, item);
+    data = data || {};
+    const st = { confirm: '확인', same: '확인', skip: '건너뜀', reopen: '대기' }[act];
+    Object.assign(item, { status: st, doneAt: st === '대기' ? '' : new Date().toLocaleString('sv-SE').slice(0, 19) });
+    if (act === 'confirm') {
+      item.projectId = data.projectId;
+      if (data.hwId) {
+        Object.assign(item, { hwId: data.hwId, recKind: data.recKind, recId: 'tmp' });
+        S.data.records.push({ id: tmpId(), hwId: data.hwId, date: data.date, qty: data.qty, source: '카톡', fromStock: data.fromStock ? 'Y' : '', kakaoId: k.id, kind: data.recKind });
+      }
+    }
+    S.edit.delete(k.id); S.editing.delete(k.id);
+    state.list = null;
+    cache.set(KTKEY, S.data);
+    if (location.hash === '#/kakao') renderKakao();
     toast({ confirm: '기록했습니다.', same: '이미 있던 기록과 같은 건으로 처리했습니다.', skip: '건너뛰었습니다.', reopen: '확인 대기로 되돌렸습니다.' }[act]);
+    S.busy++;
+    try {
+      const j = await api('kakaoDone', { id: k.id, do: act, data });
+      if (--S.busy === 0) { ktSet(j); if (location.hash === '#/kakao') ktQuiet(); }
+    } catch (e) {
+      S.busy--;
+      if (e.code !== 'auth') toast('처리하지 못해 되돌렸습니다. ' + e.message);
+      try { ktSet(await api('kakaoList')); } catch { Object.assign(item, old); }
+      if (location.hash === '#/kakao') renderKakao();
+    }
   }
 
   // 신규 프로젝트 등록 (카톡 내용으로 미리 채움)
@@ -1323,7 +1479,7 @@
       dlg.close(); state.list = null;
       if (k.kind === '신규프로젝트') { await ktDo(null, k, 'confirm', { projectId: j.project.id }); return; }
       state.kt.edit.set(k.id, Object.assign({}, ktPick(k), { projectId: j.project.id, hwId: '' }));
-      state.kt.data = await api('kakaoList'); renderKakao(); toast('새 프로젝트를 등록했습니다. 이제 품목을 골라 주세요.');
+      ktSet(await api('kakaoList')); renderKakao(); toast('새 프로젝트를 등록했습니다. 이제 품목을 골라 주세요.');
     };
     dlg.replaceChildren(box); if (!dlg.open) dlg.showModal();
   }
@@ -1356,7 +1512,7 @@
       dlg.close(); state.detail = j;
       const added = j.items.find((h) => !before.has(h.id));
       state.kt.edit.set(k.id, Object.assign({}, ktPick(k), { projectId: p.id, hwId: added ? added.id : '' }));
-      state.kt.data = await api('kakaoList'); renderKakao(); toast('품목을 더했습니다. 내용을 확인하고 [맞음]을 눌러 주세요.');
+      ktSet(await api('kakaoList')); renderKakao(); toast('품목을 더했습니다. 내용을 확인하고 [맞음]을 눌러 주세요.');
     };
     dlg.replaceChildren(box); if (!dlg.open) dlg.showModal();
   }
@@ -1398,7 +1554,7 @@
     S.parsing = false;
     S.note = stop ? head.trim() : head + '해석을 마쳤습니다.';
     if (stop && stop.code !== 'auth') toast(stop.message);
-    try { S.data = await api('kakaoList'); } catch {}
+    try { ktSet(await api('kakaoList')); } catch {}
     if (location.hash === '#/kakao') renderKakao();
   }
 

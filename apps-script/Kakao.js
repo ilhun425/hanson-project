@@ -48,6 +48,7 @@ function kakaoSetState(ids, st) {
   idv.forEach((r, i) => { if (want.has(String(r[0]))) { cur[i][0] = st; cur[i][1] = t; } });
   rg.setNumberFormats(cur.map(() => ['@', '@']));
   rg.setValues(cur.map((r) => [String(r[0] == null ? '' : r[0]), String(r[1] == null ? '' : r[1])]));
+  forget('kmsg');
 }
 
 const byWhen = (a, b) => (a.date + a.time).localeCompare(b.date + b.time);

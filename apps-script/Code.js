@@ -61,6 +61,7 @@ function doGet() {
 function doPost(e) {
   let req;
   try { req = JSON.parse(e.postData.contents); } catch (err) { return json({ ok: false, error: 'bad_request', message: '요청을 읽지 못했습니다.' }); }
+  forgetAll();
   try {
     return json(Object.assign({ ok: true }, handle(req || {})));
   } catch (err) {
@@ -89,6 +90,7 @@ function handle(req) {
     }
     case 'setErp': return withLock(() => setErp(req.changes, req.addAlias));
     case 'list': return listProjects();
+    case 'all': return listProjects(true);
     case 'project': return getProject(req.id);
     case 'saveProject': return withLock(() => saveProject(req.project || {}));
     case 'deleteProject': return withLock(() => deleteProject(req.id));
@@ -114,6 +116,7 @@ function fail(code, message) { const e = new Error(message); e.code = code; thro
 function withLock(fn) {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(20000)) fail('busy', '다른 사람이 저장하는 중입니다. 잠시 뒤 다시 시도해 주세요.');
+  forgetAll(); // 기다리는 사이 다른 사람이 썼을 수 있으니 새로 읽음
   try { const out = fn(); SpreadsheetApp.flush(); return out; } finally { lock.releaseLock(); }
 }
 
@@ -199,8 +202,9 @@ function book() {
   return SpreadsheetApp.openById(id);
 }
 
-const checkedHeads = {};
+const checkedHeads = {}, sheetObj = {};
 function sheet(key) {
+  if (sheetObj[key]) return sheetObj[key];
   const def = SHEETS[key], ss = book();
   let sh = ss.getSheetByName(def.name);
   const heads = def.cols.map((c) => c[1]);
@@ -210,10 +214,16 @@ function sheet(key) {
     sh.setFrozenRows(1);
   } else if (!checkedHeads[key]) {
     // 새 버전에서 열이 늘었으면 머리글을 채움 (기존 열 순서는 그대로, 새 열은 오른쪽에 더함)
-    const cur = sh.getRange(1, 1, 1, heads.length).getValues()[0];
-    if (cur.some((v, i) => String(v) !== heads[i])) sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold');
+    // 확인한 결과는 6시간 기억해 두고, 그동안은 요청마다 머리글을 다시 읽지 않음 (속도)
+    const cache = CacheService.getScriptCache(), ck = 'heads:' + def.name + ':' + heads.length + ':' + heads.join('|').length;
+    if (cache.get(ck) !== '1') {
+      const cur = sh.getRange(1, 1, 1, heads.length).getValues()[0];
+      if (cur.some((v, i) => String(v) !== heads[i])) sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold');
+      cache.put(ck, '1', 21600);
+    }
   }
   checkedHeads[key] = true;
+  sheetObj[key] = sh;
   return sh;
 }
 
@@ -221,7 +231,15 @@ const tz = () => Session.getScriptTimeZone() || 'Asia/Seoul';
 const now = () => Utilities.formatDate(new Date(), tz(), 'yyyy-MM-dd HH:mm:ss');
 const newId = () => Utilities.getUuid().replace(/-/g, '').slice(0, 16);
 
+// 한 요청 안에서 같은 시트를 여러 번 읽지 않도록 기억해 둠. 시트에 쓰면 그 시트는 잊고 다시 읽음
+const readMemo = {};
+const forget = (key) => { delete readMemo[key]; };
+function forgetAll() { Object.keys(readMemo).forEach(forget); }
 function readAll(key) {
+  if (!readMemo[key]) readMemo[key] = readRows(key);
+  return readMemo[key].map((o) => Object.assign({}, o));
+}
+function readRows(key) {
   const def = SHEETS[key], sh = sheet(key), n = sh.getLastRow() - 1;
   if (n < 1) return [];
   return sh.getRange(2, 1, n, def.cols.length).getValues()
@@ -240,6 +258,7 @@ function readAll(key) {
 
 // 글자 칸은 '일반 텍스트'로 먼저 지정하고 씀 (모델명 '3-4'가 날짜로 바뀌는 것 방지)
 function writeRows(key, startRow, objs) {
+  forget(key);
   if (!objs.length) return;
   const def = SHEETS[key], sh = sheet(key);
   const rg = sh.getRange(startRow, 1, objs.length, def.cols.length);
@@ -262,6 +281,7 @@ function deleteWhere(key, pred) {
   if (keep.length === all.length) return 0;
   const sh = sheet(key), last = sh.getLastRow();
   if (last > 1) sh.getRange(2, 1, last - 1, SHEETS[key].cols.length).clearContent();
+  forget(key);
   writeRows(key, 2, keep);
   return all.length - keep.length;
 }
@@ -279,12 +299,23 @@ function summarize(items, orders, deliveries) {
 
 /* ---------------- 동작 ---------------- */
 
-function listProjects() {
+// full: 화면이 기기에 기억해 두고 바로 보여 주도록 품목·발주·납품까지 한 번에 돌려줌
+function listProjects(full) {
   const projects = readAll('project'), hw = readAll('hw'), orders = readAll('order'), dels = readAll('delivery');
   const group = (rows) => rows.reduce((m, r) => { (m.get(r.projectId) || m.set(r.projectId, []).get(r.projectId)).push(r); return m; }, new Map());
   const H = group(hw), O = group(orders), D = group(dels);
   projects.forEach((p) => { p.summary = summarize(H.get(p.id) || [], O.get(p.id) || [], D.get(p.id) || []); });
-  return { projects, statuses: statuses(), kakaoWaiting: readAll('kitem').filter((k) => k.status === '대기').length };
+  const out = { projects, statuses: statuses(), kakaoWaiting: kakaoWaitingCount() };
+  if (full) Object.assign(out, { items: hw, orders, deliveries: dels });
+  return out;
+}
+
+// 카톡 확인 대기 건수: 상태 열 하나만 읽음
+function kakaoWaitingCount() {
+  const sh = sheet('kitem'), n = sh.getLastRow() - 1;
+  if (n < 1) return 0;
+  const ci = SHEETS.kitem.cols.findIndex((c) => c[0] === 'status');
+  return sh.getRange(2, ci + 1, n, 1).getValues().filter((r) => r[0] === '대기').length;
 }
 
 function getProject(id) {
@@ -488,6 +519,7 @@ function setErp(changes, addAlias) {
   const rg = sh.getRange(2, I.code + 1, n, 2);
   rg.setNumberFormats(all.map(() => ['@', '@']));
   rg.setValues(all.map((r) => [String(r[I.code] == null ? '' : r[I.code]), String(r[I.st] == null ? '' : r[I.st])]));
+  forget('hw');
   let dict = null;
   if (pairs.length) {
     const site = (readAll('project').find((p) => p.id === projectId) || {}).site || '';
@@ -516,6 +548,7 @@ function importSeed(replaceItems) {
   const ish = sheet('item');
   if (replaceItems || ish.getLastRow() < 2) {
     if (ish.getLastRow() > 1) ish.getRange(2, 1, ish.getLastRow() - 1, SHEETS.item.cols.length).clearContent();
+    forget('item');
     writeRows('item', 2, SEED_ITEMS.map((r) => toObj(SHEETS.item.cols, r)));
     msg.push('전체 품목 ' + SEED_ITEMS.length + '개 (' + SEED_NAME + ')');
   }
