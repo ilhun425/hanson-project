@@ -172,7 +172,7 @@ span.ed { display: inline-block; min-width: 2ch; max-width: 100%; vertical-align
 .stockf .muted { overflow-wrap: anywhere; }
 .memo { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 0 16px 12px 82px; margin-top: -4px; font-size: 15px; }
 .memo .k { flex: none; font-size: 14px; font-weight: 600; color: var(--part); }
-.memo .v { flex: 1 1 200px; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.memo .v { flex: 0 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .memo .btn.link { padding: 0 2px; }
 .memof { flex: 1; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .memof textarea { font: inherit; font-size: 15px; line-height: 1.5; padding: 6px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); width: 100%; resize: vertical; }
@@ -326,7 +326,7 @@ dialog::backdrop { background: rgba(10, 20, 30, .45); }
 <div class="wrap">
   <main id="app" aria-live="polite"></main>
   <footer class="foot">
-    <p class="note muted">주식회사 핸썬 Hanson Inc. · Version 09</p>
+    <p class="note muted">주식회사 핸썬 Hanson Inc. · Version 10</p>
     <button class="btn link" type="button" id="logout" hidden>이 기기에서 잠그기</button>
   </footer>
 </div>

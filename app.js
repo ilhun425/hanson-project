@@ -285,9 +285,8 @@
     // 기억해 둔 자료가 있으면 바로 그리고, 최신 자료는 뒤에서 받아 달라졌을 때만 다시 그림
     const cached = detailFrom(id);
     const extras = () => {
-      // ERP 품목명을 보여 주려고 품목 목록을 한 번 불러 둠 (실패해도 화면은 그대로)
-      if (!state.cat && state.detail.items.length) ensureCatalog().then(() => { if (here()) quietRender(); }).catch(() => {});
-      if (state.detail.items.some((it) => it.erpCode)) ensureStock().then(() => { if (here()) quietRender(); });
+      // 제품명·모델명을 고칠 때 품목코드를 다시 찾으려고 품목 목록을 한 번 불러 둠 (실패해도 화면은 그대로). 핸썬 재고는 이 화면에서 불러오지 않음
+      if (!state.cat && state.detail.items.length) ensureCatalog().catch(() => {});
     };
     if (cached) { state.detail = cached; renderDetail(); extras(); }
     else if (state.detail && state.detail.project.id === id) renderDetail();
@@ -375,18 +374,6 @@
       }));
       if (todo.some((it) => !it.erpState)) up.append(again);
     }
-    // 핸썬 재고 기준 시각 (품목코드가 붙은 품목이 있을 때만)
-    if (d.items.some((it) => it.erpCode)) {
-      const st = state.stock, line = el('p', 'lede stockline');
-      if (stockLoading || !st) line.textContent = '핸썬 재고를 불러오는 중…';
-      else if (st.error) { line.classList.add('bad'); line.textContent = '핸썬 재고: ' + st.error; }
-      else line.textContent = `핸썬 재고: ${st.time || '시각 모름'} 기준 가용 수량 (반입재 + 상용재고)`;
-      if (st && !stockLoading) {
-        const re = btn('재고 새로 불러오기', 'link sm', () => { re.disabled = true; ensureStock(true).then(() => { if (state.detail === d) renderDetail(); }); });
-        line.append(' ', re);
-      }
-      ht.append(line);
-    }
     const fileIn = el('input', 'file-in'); fileIn.type = 'file'; fileIn.id = 'hw-file'; fileIn.accept = '.xlsx,.xlsm,.xls,.csv';
     const upBtn = el('label', 'btn primary', '엑셀로 품목 올리기'); upBtn.htmlFor = 'hw-file';
     fileIn.onchange = () => { const f = fileIn.files[0]; fileIn.value = ''; if (f) openUpload(f); };
@@ -400,7 +387,7 @@
       tbl.append(hd);
       c.items.forEach((x) => tbl.append(itemRow(x)));
     }
-    const note = el('p', 'note', '순번·제품명·모델명·단위·현장수량·재고·금액은 칸을 눌러 바로 고칠 수 있습니다 (Enter나 다른 곳을 누르면 저장, Esc는 취소). 재고를 고치면 수기 재고로 저장되고, 지우면 ERP 재고로 돌아갑니다. 발주율·납품율은 수량 기준입니다. 프로젝트 전체 비율은 품목마다 전체 수량을 넘는 몫을 빼고 계산합니다. 엑셀은 머리글에 순번(NO)·제품명(품명, DESCRIPTION)·모델명(MODEL)·단위(UNIT)·수량(Q\'TY)·금액(AMOUNT)이 있으면 읽습니다.');
+    const note = el('p', 'note', '순번·제품명·모델명·단위·현장수량·재고·금액은 칸을 눌러 바로 고칠 수 있습니다 (Enter나 다른 곳을 누르면 저장, Esc는 취소). 재고는 적은 숫자만 보여 줍니다 (핸썬 재고는 불러오지 않음). 발주율·납품율은 수량 기준입니다. 프로젝트 전체 비율은 품목마다 전체 수량을 넘는 몫을 빼고 계산합니다. 엑셀은 머리글에 순번(NO, POS)·제품명(품명, DESCRIPTION)·모델명(MODEL)·단위(UNIT)·수량(Q\'TY)·금액(AMOUNT)이 있으면 읽습니다.');
     app.replaceChildren(back, head, ov, stats, hwHead, tbl, note);
   }
 
@@ -415,31 +402,16 @@
     const seq = el('div', 'c-seq'); seq.append(el('span', 'lbl', '순번'), cellEdit(el('span', 'seq'), it, 'seq', it.seq || '', '–'));
     const name = el('div', 'c-name');
     name.append(cellEdit(el('div', 'nm'), it, 'name', it.name || '', '제품명 없음'), cellEdit(el('div', 'model'), it, 'model', it.model || '', '모델명 없음'));
-    // 품목코드·재고 수기·품목 고치기는 평소에 숨기고 [자세히 보기]로 펼침
-    const more = state.erpOpen.has(it.id);
-    const tgl = btn(more ? '접기' : '자세히 보기', 'link more', () => { more ? state.erpOpen.delete(it.id) : state.erpOpen.add(it.id); renderDetail(); });
-    tgl.setAttribute('aria-expanded', String(more));
-    const links = el('div', 'links'); links.append(tgl);
+    // 매입처·재고 전환 수량·품목 지우기는 [고치기·지우기] 창에서
+    const links = el('div', 'links');
     if (!it.memo && state.memoEdit !== it.id) links.append(btn('적요 쓰기', 'link more', () => { state.memoEdit = it.id; renderDetail(); }));
+    links.append(btn('고치기·지우기', 'link more', () => openItem(it)));
     name.append(links);
-    if (more) { const box = el('div', 'more-box'); box.append(erpLine(it), stockLine(it, x)); const t = el('div'); t.append(btn('품목 고치기·지우기', 'sm', () => openItem(it))); box.append(t); name.append(box); }
     const unit = el('div', 'c-unit'); unit.append(el('span', 'lbl', '단위'), cellEdit(el('span'), it, 'unit', it.unit || '', '–'));
     const qty = el('div', 'c-qty num'); qty.append(el('span', 'lbl', '현장수량'), cellEdit(el('span'), it, 'qty', fmt(it.qty), '0'));
-    const stk = el('div', 'c-stk num'); stk.append(el('span', 'lbl', '재고'));
-    const s = state.stock, code = it.erpState === 'none' ? '' : it.erpCode;
-    const stkEd = (t, ph) => cellEdit(el('span'), it, 'stock', t, ph);
-    if (hasManual(it)) {
-      stk.append(stkEd(fmt(Number(it.stockManual)), '–'), el('span', 'sub2 tag-man', '수기'));
-      stk.title = '수기로 고친 재고 (' + it.stockManualAt + '). 숫자를 지우면 ERP 재고로 돌아갑니다.';
-    } else if (!code) { stk.append(stkEd('', '–')); stk.title = '품목코드가 없어 재고를 모릅니다. 숫자를 넣으면 수기 재고로 저장합니다.'; }
-    else if (!s || !s.map) stk.append(stkEd('', s && s.error ? '–' : '…'));
-    else {
-      const v = s.map.get(code);
-      stk.append(stkEd(fmt(v ? v.avail : 0), '0'));
-      if (it.erpState === 'guess') stk.append(el('span', 'sub2 tag-guess', '추정'));
-      if (v && v.defQ) stk.append(el('span', 'sub2', `반재 ${fmt(v.defQ)}`));
-      stk.title = `${code} · 가용 ${fmt(v ? v.avail : 0)}` + (v ? '' : ' (재고현황에 없음)') + '. 숫자를 고치면 수기 재고로 저장합니다.';
-    }
+    // 재고: 핸썬 재고(ERP)는 불러오지 않고, 사람이 적은 숫자만 보여 줌
+    const stk = el('div', 'c-stk num'); stk.append(el('span', 'lbl', '재고'), cellEdit(el('span'), it, 'stock', hasManual(it) ? fmt(Number(it.stockManual)) : '', '–'));
+    stk.title = hasManual(it) ? '적은 재고 (' + it.stockManualAt + '). 숫자를 지우면 비웁니다.' : '숫자를 넣으면 재고로 저장합니다.';
     const amt = el('div', 'c-amt num'); amt.append(el('span', 'lbl', '금액'), cellEdit(el('span'), it, 'amount', it.amount ? won(it.amount) : '', '–'));
     const mk = (cls, label, rate, done, left, conv) => {
       const sub = el('span', 'sub'); sub.append(document.createTextNode(`누계 ${fmt(done)} · `));
@@ -522,7 +494,7 @@
         if ((m.code || '') !== (it.erpCode || '')) { patch.erpCode = m.code || ''; patch.erpState = m.code ? m.state : ''; }
       }
     }
-    const msg = key === 'stock' && patch.stockManual === '' ? 'ERP 재고로 되돌렸습니다.' : CELL_LABEL[key] + (key === 'unit' || key === 'stock' ? '를' : '을') + ' 고쳤습니다.';
+    const msg = key === 'stock' && patch.stockManual === '' ? '재고를 비웠습니다.' : CELL_LABEL[key] + (key === 'unit' || key === 'stock' ? '를' : '을') + ' 고쳤습니다.';
     patchItem(null, it, patch, msg);
   }
   // 적요·재고 수기는 화면에 먼저 반영하고 서버에는 뒤에서 저장
@@ -547,34 +519,13 @@
     return true;
   }
 
-  // 재고 수기: ERP 누락·오표기일 때 이 품목의 재고 숫자를 직접 고침. 비우면 다시 ERP 재고
-  function stockLine(it) {
-    const f = el('form', 'stockf');
-    const code = it.erpState === 'none' ? '' : it.erpCode, s = state.stock;
-    const auto = !code ? '품목코드 없음' : s && s.map ? 'ERP 재고 ' + fmt((s.map.get(code) || { avail: 0 }).avail) : 'ERP 재고 불러오는 중';
-    const lb = el('label', null, '재고 수기');
-    const inp = el('input'); inp.type = 'text'; inp.inputMode = 'decimal'; inp.value = hasManual(it) ? fmt(Number(it.stockManual)) : ''; inp.placeholder = '숫자';
-    inp.setAttribute('aria-label', '재고 수기 입력'); lb.append(inp);
-    const go = el('button', 'btn sm', '저장'); go.type = 'submit';
-    f.append(lb, go);
-    if (hasManual(it)) f.append(btn('ERP 재고로 되돌리기', 'sm', (e) => patchItem(e.currentTarget, it, { stockManual: '' }, 'ERP 재고로 되돌렸습니다.')));
-    f.append(el('span', 'muted', auto + (hasManual(it) ? ' · ' + it.stockManualAt.slice(0, 10) + ' 수기' : '')));
-    f.onsubmit = (e) => {
-      e.preventDefault();
-      const v = inp.value.trim();
-      if (v === '') { if (hasManual(it)) patchItem(go, it, { stockManual: '' }, 'ERP 재고로 되돌렸습니다.'); return; }
-      const n = toNum(v);
-      if (n == null || n < 0) { toast('재고는 0 이상의 숫자로 입력해 주세요.'); inp.focus(); return; }
-      patchItem(go, it, { stockManual: n }, '재고를 ' + fmt(n) + '(으)로 고쳤습니다.');
-    };
-    return f;
-  }
-
   // 품목 아래 적요 (특이사항 메모)
   function memoLine(it) {
     const box = el('div', 'memo');
     if (state.memoEdit !== it.id) {
-      box.append(el('span', 'k', '적요'), el('span', 'v', it.memo), btn('수정', 'link sm', () => { state.memoEdit = it.id; renderDetail(); }));
+      // [수정]은 적요 글 바로 오른쪽(글이 여러 줄이면 마지막 줄 끝)에 붙임
+      const v = el('span', 'v', it.memo); v.append(' ', btn('수정', 'link sm', () => { state.memoEdit = it.id; renderDetail(); }));
+      box.append(el('span', 'k', '적요'), v);
       return box;
     }
     const f = el('form', 'memof');
@@ -652,26 +603,6 @@
     };
     dlg.replaceChildren(box); if (!dlg.open) dlg.showModal();
     setTimeout(() => inp.name.focus(), 0);
-  }
-
-  // 품목 아래 ERP 품목코드 한 줄: 코드 · ERP 품목명 · 상태, 그리고 확인 버튼
-  function erpLine(it) {
-    const e = el('div', 'erp');
-    if (it.erpState === 'none') e.append(el('span', 'pill e-none', ERP_LABEL.none));
-    else if (it.erpCode) {
-      e.append(el('span', 'code', it.erpCode));
-      const t = erpText(it.erpCode); if (t) e.append(document.createTextNode(' ' + t));
-      e.append(document.createTextNode(' '), el('span', 'pill e-' + (it.erpState || 'guess'), ERP_LABEL[it.erpState] || '추정'));
-    } else e.append(el('span', 'muted', '품목코드 없음'));
-    const acts = el('span', 'erp-acts');
-    if (it.erpState === 'guess') {
-      const yes = btn('맞음', 'sm', () => saveErp(yes, it, it.erpCode, true));
-      yes.title = '이 품목코드가 맞으면 누르세요. 별칭 사전에도 더합니다.';
-      acts.append(yes);
-    }
-    acts.append(btn(it.erpCode || it.erpState === 'none' ? '바꾸기' : '품목코드 찾기', 'sm', () => openErp(it)));
-    e.append(acts);
-    return e;
   }
 
   async function saveErp(button, it, code, toDict) {
@@ -884,7 +815,7 @@
   const txt = (v) => (v == null ? '' : String(v).replace(/\s+/g, ' ').trim());
   const normH = (v) => txt(v).replace(/\(.*?\)|\[.*?\]/g, '').replace(/[’‘`´]/g, "'").replace(/[\s.:]/g, '').toUpperCase();
   const HEADS = [
-    ['seq', '순번', /^(NO|순번|번호|SEQ)$/],
+    ['seq', '순번', /^(NO|순번|번호|SEQ|POS|POSNO)$/],
     ['name', '제품명', /^(품명|제품명|품목|품목명|DESCRIPTION|DESC|ITEM|ITEMNAME|PRODUCT)$/],
     ['model', '모델명', /^(MODEL|MODELNO|모델|모델명|규격)$/],
     ['unit', '단위', /^(UNIT|단위)$/],
